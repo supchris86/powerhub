@@ -215,12 +215,14 @@ class Link private constructor(private val ctx: Context) {
                 val secs = (System.currentTimeMillis() - startedAt) / 1000
                 if (!gotServices && attempt < 6) {
                     // Status 133 and friends are usually a busy radio; try again quickly, like the original app.
-                    _problem.value = "Connecting… (try ${attempt + 1}; last one ($how) failed with code $status after ${secs}s)"
+                    _problem.value = if (dev.bondState != BluetoothDevice.BOND_BONDED && status == 133) "Not accepted yet. Hold the Bluetooth button on the jump starter for 3 seconds until the blue light blinks."
+                        else "Connecting… (try ${attempt + 1}; last one ($how) failed with code $status after ${secs}s)"
                     delay(if (status == 133) 1_000L else 400L * attempt)
                     if (wanted && gatt == null) open(dev)
                     return@launch
                 }
                 _problem.value = if (gotServices) "Connection dropped (code $status). Reconnecting…"
+                    else if (dev.bondState != BluetoothDevice.BOND_BONDED) "It isn't accepting this phone yet. Hold the Bluetooth button on the jump starter for 3 seconds until the blue light blinks."
                     else "Heard it nearby but couldn't connect (code $status after ${secs}s, $attempt tries). Retrying…"
                 settle(State.LOST)
                 retryLater()
@@ -230,6 +232,9 @@ class Link private constructor(private val ctx: Context) {
         override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
             scope.launch {
                 gotServices = true
+                // Pair, like the original app, so the jump starter remembers this phone and accepts it
+                // next time without pairing mode. Android may ask once to confirm.
+                if (g.device.bondState == BluetoothDevice.BOND_NONE) runCatching { g.device.createBond() }
                 val info = g.getService(Protocol.DEVICE_INFO)
                 val main = g.getService(Protocol.SERVICE)?.getCharacteristic(Protocol.NOTIFY)
                 if (main == null) {

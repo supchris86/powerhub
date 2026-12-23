@@ -334,7 +334,7 @@ fun AddScreen(
             Spacer(Modifier.height(24.dp))
             Icon(Icons.Default.ElectricBolt, null, Modifier.size(72.dp), tint = MaterialTheme.colorScheme.primary)
             Text("Add your jump starter", style = MaterialTheme.typography.headlineMedium, textAlign = TextAlign.Center)
-            Text("Press the power button on the jump starter so its lights come on, and keep it near your phone.",
+            Text("Hold the Bluetooth button on the jump starter for 3 seconds until the blue light blinks, and keep it near your phone.",
                 Modifier.padding(top = 8.dp), textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.height(24.dp))
             when {
