@@ -1,0 +1,10 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <!-- battery body -->
+    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="5" android:fillColor="#00000000"
+        android:pathData="M36,34 H70 A6,6 0 0 1 76,40 V76 A6,6 0 0 1 70,82 H36 A6,6 0 0 1 30,76 V40 A6,6 0 0 1 36,34 Z" />
+    <!-- terminal -->
+    <path android:fillColor="#FFFFFFFF" android:pathData="M45,26 H61 A2,2 0 0 1 63,28 V33 H43 V28 A2,2 0 0 1 45,26 Z" />
+    <!-- bolt -->
+    <path android:fillColor="#FFFFB300" android:pathData="M56.5,40 L41,61 H52 L49.5,76 L65,54 H54 Z" />
+</vector>

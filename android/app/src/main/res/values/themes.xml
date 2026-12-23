@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.PowerHub" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/ph_bg</item>
+    </style>
+    <color name="ph_bg">#FFFDF8F0</color>
+    <color name="ic_bg">#FF14213D</color>
+</resources>

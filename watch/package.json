@@ -1,0 +1,33 @@
+{
+  "name": "powerhub",
+  "author": "supchris86",
+  "version": "1.0.0",
+  "keywords": ["pebble-app"],
+  "private": true,
+  "dependencies": {},
+  "pebble": {
+    "displayName": "PowerHub",
+    "uuid": "dc389a53-4a2a-4e37-8c08-4b7f03c673d4",
+    "sdkVersion": "3",
+    "projectType": "native",
+    "enableMultiJS": false,
+    "targetPlatforms": ["aplite", "basalt", "chalk", "diorite", "emery", "flint", "gabbro"],
+    "watchapp": { "watchface": false },
+    "messageKeys": {
+      "CMD": 0,
+      "STATE": 1,
+      "BATTERY": 2,
+      "CLAMPS": 3,
+      "TEMP": 4,
+      "UNIT": 5,
+      "NAME": 6,
+      "AGE": 7,
+      "DANGER": 8
+    },
+    "resources": {
+      "media": [
+        { "type": "bitmap", "name": "IMAGE_MENU_ICON", "file": "images/menu_icon.png", "menuIcon": true }
+      ]
+    }
+  }
+}
