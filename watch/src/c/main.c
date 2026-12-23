@@ -222,12 +222,16 @@ static void canvas_update(Layer *layer, GContext *ctx) {
   graphics_context_set_text_color(ctx, ink);
 
   // Top line: name (left) and how fresh the reading is (right). On round, both centred, stacked.
-  char fresh[16];
+  char fresh[28];
   if (s.state == ST_LIVE) snprintf(fresh, sizeof fresh, "Live");
   else if (s.state == ST_SEARCHING) snprintf(fresh, sizeof fresh, "Looking%s", s_dots % 3 == 0 ? "." : s_dots % 3 == 1 ? ".." : "...");
   else age_text(fresh, sizeof fresh, minutes_old());
   int top = PBL_IF_ROUND_ELSE(h / 9, 2);
 #ifdef PBL_ROUND
+  if (!big && s.temp > -999 && s.state == ST_LIVE) {
+    size_t n = strlen(fresh);
+    snprintf(fresh + n, sizeof fresh - n, " · %d°%s", s.temp, s.unit ? "C" : "F");
+  }
   graphics_draw_text(ctx, fresh, small, GRect(0, top, w, 20), GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
   top += big ? 22 : 16;
 #else
@@ -259,8 +263,13 @@ static void canvas_update(Layer *layer, GContext *ctx) {
               : s.clamps == CL_READY ? COLOR_FALLBACK(GColorIslamicGreen, GColorBlack)
               : COLOR_FALLBACK(GColorOrange, GColorBlack);
 #ifdef PBL_ROUND
-  draw_icon(ctx, GPoint(w / 2, cy + 12), clamp_icon(), ink, icol);
-  graphics_draw_text(ctx, ct, title, GRect(w / 8, cy + 26, w * 3 / 4, 50), GTextOverflowModeWordWrap, GTextAlignmentCenter, NULL);
+  if (big) {
+    draw_icon(ctx, GPoint(w / 2, cy + 12), clamp_icon(), ink, icol);
+    graphics_draw_text(ctx, ct, title, GRect(w / 8, cy + 26, w * 3 / 4, 50), GTextOverflowModeWordWrap, GTextAlignmentCenter, NULL);
+  } else {
+    // Time Round is tight: words only, two lines at most, between the battery and the bezel.
+    graphics_draw_text(ctx, ct, title, GRect(w / 6, cy - 4, w * 2 / 3, 44), GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
+  }
 #else
   draw_icon(ctx, GPoint(side + 13, cy + 14), clamp_icon(), ink, icol);
   graphics_draw_text(ctx, ct, title, GRect(side + 32, cy - 2, w - side * 2 - 32, 50), GTextOverflowModeWordWrap, GTextAlignmentLeft, NULL);
@@ -282,7 +291,7 @@ static void canvas_update(Layer *layer, GContext *ctx) {
   gpath_draw_filled(ctx, tp);
   gpath_destroy(tp);
 #else
-  if (s.temp > -999 && s.state == ST_LIVE) {
+  if (big && s.temp > -999 && s.state == ST_LIVE) {
     char t[12];
     snprintf(t, sizeof t, "%d°%s", s.temp, s.unit ? "C" : "F");
     graphics_draw_text(ctx, t, small, GRect(0, h - h / 7 - 8, w, 20), GTextOverflowModeFill, GTextAlignmentCenter, NULL);
@@ -411,7 +420,7 @@ static void demo_cb(void *ctx) {
   int i = s_demo++ % 5;
   s.state = D[i].state; s.battery = D[i].battery; s.clamps = D[i].clamps; s.danger = D[i].danger;
   s.temp = D[i].temp; s.age = D[i].age; s.received = time(NULL); s.unit = 0;
-  strcpy(s.name, "Duracell 1100A");
+  strcpy(s.name, "Duracell 1100");
   s_heard = true;
   redraw();
   app_timer_register(8000, demo_cb, NULL);
