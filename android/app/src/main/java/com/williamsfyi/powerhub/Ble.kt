@@ -40,7 +40,7 @@ object Ble {
     fun adapter(ctx: Context) = ctx.getSystemService(BluetoothManager::class.java)?.adapter
     fun isOn(ctx: Context) = adapter(ctx)?.isEnabled == true
 
-    data class Found(val address: String, val name: String, val battery: Int?, val device: BluetoothDevice? = null)
+    data class Found(val address: String, val name: String, val battery: Int?, val device: BluetoothDevice? = null, val connectable: Boolean = true)
 
     /**
      * Scans for jump starters for [millis] and calls [onFound] for each sighting (repeats included,
@@ -61,7 +61,7 @@ object Ble {
             override fun onScanResult(callbackType: Int, r: ScanResult) {
                 val data = r.scanRecord?.getManufacturerSpecificData(Protocol.MANUFACTURER_ID)
                 val name = r.scanRecord?.deviceName ?: runCatching { r.device.name }.getOrNull() ?: "Jump starter"
-                onFound(Found(r.device.address, name, Protocol.advertisedBattery(data), r.device))
+                onFound(Found(r.device.address, name, Protocol.advertisedBattery(data), r.device, r.isConnectable))
             }
         }
         try {
@@ -98,6 +98,7 @@ class Link private constructor(private val ctx: Context) {
     private var lastBytes: ByteArray? = null
     private var attempt = 0
     private var gotServices = false
+    private var startedAt = 0L
 
     fun connect() {
         val s = store.starter.value ?: return
@@ -108,13 +109,23 @@ class Link private constructor(private val ctx: Context) {
             // (Android then knows its address type), and the advertisement keeps the battery fresh.
             _state.value = State.SEARCHING
             var dev: BluetoothDevice? = null
-            Ble.scan(ctx, 10_000) { f ->
-                if (f.address.equals(s.address, true)) {
-                    _seenAt.value = System.currentTimeMillis()
-                    f.battery?.let { b -> if (_live.value == null) store.recordBattery(b) }
-                    if (dev == null) dev = f.device
+            var connectable = true
+            // Stop listening the moment we hear it, and connect straight away while it's advertising.
+            val heard = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val listen = launch {
+                Ble.scan(ctx, 12_000) { f ->
+                    if (f.address.equals(s.address, true)) {
+                        _seenAt.value = System.currentTimeMillis()
+                        f.battery?.let { b -> if (_live.value == null) store.recordBattery(b) }
+                        if (dev == null) { dev = f.device; connectable = f.connectable }
+                        heard.complete(Unit)
+                    }
                 }
+                heard.complete(Unit)
             }
+            heard.await()
+            listen.cancel()
+            delay(300) // let the radio finish stopping the scan
             if (!wanted) return@launch
             val d = dev
             if (d == null) {
@@ -123,6 +134,7 @@ class Link private constructor(private val ctx: Context) {
                 retryLater()
                 return@launch
             }
+            if (!connectable) _problem.value = "It's advertising as not connectable right now. Press its power button."
             attempt = 0
             open(d)
         }
@@ -131,8 +143,23 @@ class Link private constructor(private val ctx: Context) {
     private fun open(d: BluetoothDevice) {
         attempt++
         gotServices = false
+        startedAt = System.currentTimeMillis()
         _state.value = State.CONNECTING
-        gatt = d.connectGatt(ctx, false, callback, BluetoothDevice.TRANSPORT_LE)
+        // Same as the Nordic library the original app used: LE transport, 1M PHY. From the third try on,
+        // let Android wait for the next advertisement and connect then (autoConnect), which avoids
+        // the generic error 133 on many phones.
+        val auto = attempt >= 3
+        gatt = d.connectGatt(ctx, auto, callback, BluetoothDevice.TRANSPORT_LE, BluetoothDevice.PHY_LE_1M_MASK)
+        if (auto) scope.launch {
+            delay(20_000)
+            if (wanted && !gotServices && gatt != null && _state.value == State.CONNECTING) {
+                gatt?.let { runCatching { it.disconnect() }; runCatching { it.close() } }
+                gatt = null
+                _problem.value = "Heard it nearby but it didn't accept a connection. Retrying…"
+                _state.value = State.LOST
+                retryLater()
+            }
+        }
     }
 
     fun disconnect() {
@@ -173,15 +200,16 @@ class Link private constructor(private val ctx: Context) {
                 lastBytes = null
                 if (!wanted) { _state.value = State.IDLE; return@launch }
                 val dev = g.device
-                if (!gotServices && attempt < 4) {
+                val secs = (System.currentTimeMillis() - startedAt) / 1000
+                if (!gotServices && attempt < 5) {
                     // Status 133 and friends are usually a busy radio; try again quickly, like the original app.
-                    _problem.value = "Connecting… (attempt ${attempt + 1}, last error $status)"
-                    delay(400L * attempt)
+                    _problem.value = "Connecting… (try ${attempt + 1}; last one failed with code $status after ${secs}s)"
+                    delay(if (status == 133) 1_000L else 400L * attempt)
                     if (wanted && gatt == null) open(dev)
                     return@launch
                 }
                 _problem.value = if (gotServices) "Connection dropped (code $status). Reconnecting…"
-                    else "Heard it nearby but couldn't connect (code $status). Retrying…"
+                    else "Heard it nearby but couldn't connect (code $status after ${secs}s, $attempt tries). Retrying…"
                 _state.value = State.LOST
                 retryLater()
             }
