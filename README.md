@@ -3,6 +3,11 @@
 An Android app and a Pebble watchapp for Duracell PowerHub Bluetooth jump starters (the ones sold at
 Costco), made because the original PowerHub app stopped working.
 
+## Pairing
+
+The jump starter only accepts a new phone in pairing mode: hold its Bluetooth button for 3 seconds until
+the blue light blinks. PowerHub pairs with it then, so later connections work without pairing mode.
+
 ## What it shows
 
 - **Battery level**, live while connected, and from the jump starter's Bluetooth advertisement every few hours in the background.
@@ -33,7 +38,7 @@ PowerHub only listens; it never writes anything to the jump starter.
 | --- | --- |
 | Advertisement | manufacturer ID 1978 (0x07BA), byte 6 = battery % |
 | Live status | service `6e400001-b5a3-f393-e0a9-d40124dc5631`, notify characteristic `6e400003-…` |
-| Status bytes | [4] clamp cable plugged in, [5] clamp status 0–6, [6] battery %, [9] cell temperature °C |
+| Status bytes | [4] clamp cable plugged in, [5] clamp status 0–6, [6] battery %, [9] cell temperature °C (confirmed on a BB810-QI4A, firmware 1.21) |
 | Device info | standard 0x180A: model 0x2A24, hardware 0x2A27, firmware 0x2A28 |
 
 Clamp status: 0 not connected · 1 connected correctly · 2 reversed · 3 short circuit · 4 low voltage ·
