@@ -40,7 +40,7 @@ object Ble {
     fun adapter(ctx: Context) = ctx.getSystemService(BluetoothManager::class.java)?.adapter
     fun isOn(ctx: Context) = adapter(ctx)?.isEnabled == true
 
-    data class Found(val address: String, val name: String, val battery: Int?)
+    data class Found(val address: String, val name: String, val battery: Int?, val device: BluetoothDevice? = null)
 
     /**
      * Scans for jump starters for [millis] and calls [onFound] for each sighting (repeats included,
@@ -61,7 +61,7 @@ object Ble {
             override fun onScanResult(callbackType: Int, r: ScanResult) {
                 val data = r.scanRecord?.getManufacturerSpecificData(Protocol.MANUFACTURER_ID)
                 val name = r.scanRecord?.deviceName ?: runCatching { r.device.name }.getOrNull() ?: "Jump starter"
-                onFound(Found(r.device.address, name, Protocol.advertisedBattery(data)))
+                onFound(Found(r.device.address, name, Protocol.advertisedBattery(data), r.device))
             }
         }
         try {
@@ -76,7 +76,7 @@ object Ble {
 /** The one live connection to the saved jump starter. */
 @SuppressLint("MissingPermission")
 class Link private constructor(private val ctx: Context) {
-    enum class State { IDLE, CONNECTING, CONNECTED, LOST }
+    enum class State { IDLE, SEARCHING, CONNECTING, CONNECTED, LOST }
 
     private val store = Store.get(ctx)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -85,36 +85,71 @@ class Link private constructor(private val ctx: Context) {
     private val _live = MutableStateFlow<Reading?>(null)
     /** Readings from this connection only (null until the first one arrives). */
     val live: StateFlow<Reading?> = _live
+    private val _problem = MutableStateFlow<String?>(null)
+    /** Why the last attempt failed, in plain words (shown under the gauge). */
+    val problem: StateFlow<String?> = _problem
+    private val _seenAt = MutableStateFlow(0L)
+    /** When the jump starter's advertisement was last heard while trying to connect. */
+    val seenAt: StateFlow<Long> = _seenAt
 
     private var gatt: BluetoothGatt? = null
-    private var retry: Job? = null
+    private var job: Job? = null
     private var wanted = false
     private var lastBytes: ByteArray? = null
+    private var attempt = 0
+    private var gotServices = false
 
     fun connect() {
         val s = store.starter.value ?: return
         wanted = true
-        if (gatt != null || !Ble.hasPermissions(ctx) || !Ble.isOn(ctx)) return
-        val dev: BluetoothDevice = Ble.adapter(ctx)?.getRemoteDevice(s.address) ?: return
+        if (gatt != null || job?.isActive == true || !Ble.hasPermissions(ctx) || !Ble.isOn(ctx)) return
+        job = scope.launch {
+            // Find it first: connecting to a device the phone has just heard is far more reliable
+            // (Android then knows its address type), and the advertisement keeps the battery fresh.
+            _state.value = State.SEARCHING
+            var dev: BluetoothDevice? = null
+            Ble.scan(ctx, 10_000) { f ->
+                if (f.address.equals(s.address, true)) {
+                    _seenAt.value = System.currentTimeMillis()
+                    f.battery?.let { b -> if (_live.value == null) store.recordBattery(b) }
+                    if (dev == null) dev = f.device
+                }
+            }
+            if (!wanted) return@launch
+            val d = dev
+            if (d == null) {
+                _problem.value = "Not heard nearby. Press its power button so the lights come on."
+                _state.value = State.LOST
+                retryLater()
+                return@launch
+            }
+            attempt = 0
+            open(d)
+        }
+    }
+
+    private fun open(d: BluetoothDevice) {
+        attempt++
+        gotServices = false
         _state.value = State.CONNECTING
-        gatt = dev.connectGatt(ctx, false, callback, BluetoothDevice.TRANSPORT_LE)
+        gatt = d.connectGatt(ctx, false, callback, BluetoothDevice.TRANSPORT_LE)
     }
 
     fun disconnect() {
         wanted = false
-        retry?.cancel()
-        gatt?.let { runCatching { it.disconnect(); it.close() } }
+        job?.cancel()
+        gatt?.let { g -> runCatching { g.disconnect() }; runCatching { g.close() } }
         gatt = null
         lastBytes = null
         _live.value = null
         _state.value = State.IDLE
     }
 
-    private fun scheduleRetry() {
-        retry?.cancel()
-        retry = scope.launch {
-            delay(8_000)
-            if (wanted && gatt == null) connect()
+    private fun retryLater() {
+        job?.cancel()
+        job = scope.launch {
+            delay(6_000)
+            if (wanted && gatt == null) { job = null; connect() }
         }
     }
 
@@ -125,24 +160,44 @@ class Link private constructor(private val ctx: Context) {
     private val callback = object : BluetoothGattCallback() {
         override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
             scope.launch {
-                if (newState == BluetoothProfile.STATE_CONNECTED) {
-                    g.discoverServices()
-                } else {
-                    runCatching { g.close() }
-                    if (gatt === g) gatt = null
-                    _live.value = null
-                    lastBytes = null
-                    _state.value = if (wanted) State.LOST else State.IDLE
-                    if (wanted) scheduleRetry()
+                if (newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
+                    _problem.value = null
+                    // Some phones drop service discovery that starts the instant the link comes up.
+                    delay(600)
+                    if (!g.discoverServices()) _problem.value = "Couldn't ask it for its services."
+                    return@launch
                 }
+                runCatching { g.close() }
+                if (gatt === g) gatt = null
+                _live.value = null
+                lastBytes = null
+                if (!wanted) { _state.value = State.IDLE; return@launch }
+                val dev = g.device
+                if (!gotServices && attempt < 4) {
+                    // Status 133 and friends are usually a busy radio; try again quickly, like the original app.
+                    _problem.value = "Connecting… (attempt ${attempt + 1}, last error $status)"
+                    delay(400L * attempt)
+                    if (wanted && gatt == null) open(dev)
+                    return@launch
+                }
+                _problem.value = if (gotServices) "Connection dropped (code $status). Reconnecting…"
+                    else "Heard it nearby but couldn't connect (code $status). Retrying…"
+                _state.value = State.LOST
+                retryLater()
             }
         }
 
         override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
             scope.launch {
+                gotServices = true
                 val info = g.getService(Protocol.DEVICE_INFO)
                 val main = g.getService(Protocol.SERVICE)?.getCharacteristic(Protocol.NOTIFY)
-                if (main == null) { _state.value = State.LOST; g.disconnect(); return@launch }
+                if (main == null) {
+                    val ids = g.services.joinToString { it.uuid.toString().take(8) }
+                    _problem.value = "Connected, but it doesn't have the PowerHub status service (found: ${ids.ifBlank { "none" }})."
+                    _state.value = State.LOST
+                    return@launch
+                }
                 steps.clear()
                 listOf(Protocol.MODEL, Protocol.HARDWARE, Protocol.FIRMWARE).forEach { id ->
                     info?.getCharacteristic(id)?.let { c -> steps.addLast { it.readCharacteristic(c) } }
@@ -166,7 +221,10 @@ class Link private constructor(private val ctx: Context) {
             onRead(g, c, value)
 
         override fun onDescriptorWrite(g: BluetoothGatt, d: BluetoothGattDescriptor, status: Int) {
-            scope.launch { next(g) }
+            scope.launch {
+                if (status != BluetoothGatt.GATT_SUCCESS) _problem.value = "Connected, but it refused live updates (code $status)."
+                next(g)
+            }
         }
 
         @Deprecated("Android 12 and older")
@@ -197,8 +255,13 @@ class Link private constructor(private val ctx: Context) {
     private fun onNotify(value: ByteArray?) {
         if (value == null || value.contentEquals(lastBytes)) return
         lastBytes = value.copyOf()
-        val r = Protocol.parse(value) ?: return
+        val r = Protocol.parse(value)
         scope.launch {
+            if (r == null) {
+                _problem.value = "Connected, but its status message was ${value.size} bytes; expected 10 or more."
+                return@launch
+            }
+            _problem.value = null
             _live.value = r
             store.record(r)
         }

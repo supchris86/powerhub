@@ -110,6 +110,8 @@ fun HomeScreen(onSettings: () -> Unit, needPerms: () -> Unit) {
     val live by link.live.collectAsStateWithLifecycle()
     val last by store.last.collectAsStateWithLifecycle()
     val state by link.state.collectAsStateWithLifecycle()
+    val problem by link.problem.collectAsStateWithLifecycle()
+    val seenAt by link.seenAt.collectAsStateWithLifecycle()
     var tick by remember { mutableStateOf(0) }
     LaunchedEffect(Unit) { while (true) { delay(30_000); tick++ } }
     val hasPerms = remember(tick, state) { Ble.hasPermissions(ctx) }
@@ -133,7 +135,7 @@ fun HomeScreen(onSettings: () -> Unit, needPerms: () -> Unit) {
             }
 
             item { Gauge(live ?: last, live != null) }
-            item { ConnectionLine(state, live, last) }
+            item { ConnectionLine(state, live, last, problem, seenAt) }
             item { ClampsCard(live) }
             item {
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -186,18 +188,26 @@ private fun Gauge(r: Reading?, live: Boolean) {
 }
 
 @Composable
-private fun ConnectionLine(state: Link.State, live: Reading?, last: Reading?) {
+private fun ConnectionLine(state: Link.State, live: Reading?, last: Reading?, problem: String?, seenAt: Long) {
+    val heardRecently = System.currentTimeMillis() - seenAt < 120_000
     val (icon, text) = when {
         live != null -> Icons.Default.Bluetooth to "Connected · live"
+        state == Link.State.SEARCHING -> Icons.Default.BluetoothSearching to "Looking for it…"
         state == Link.State.CONNECTING -> Icons.Default.BluetoothSearching to "Connecting…"
+        state == Link.State.CONNECTED -> Icons.Default.Bluetooth to "Connected · waiting for status…"
+        state == Link.State.LOST && heardRecently -> Icons.Default.BluetoothSearching to "Nearby, but not connected yet"
         state == Link.State.LOST -> Icons.Default.BluetoothSearching to "Out of range — still looking" + (last?.let { " · last seen ${ago(it.at)}" } ?: "")
         else -> Icons.Default.BluetoothDisabled to "Not connected"
     }
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-        if (state == Link.State.CONNECTING) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-        else Icon(icon, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
-        Spacer(Modifier.width(8.dp))
-        Text(text, style = MaterialTheme.typography.labelLarge)
+    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (state == Link.State.CONNECTING || state == Link.State.SEARCHING) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+            else Icon(icon, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+            Spacer(Modifier.width(8.dp))
+            Text(text, style = MaterialTheme.typography.labelLarge)
+        }
+        if (live == null && problem != null) Text(problem, Modifier.padding(top = 4.dp, start = 16.dp, end = 16.dp),
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
     }
 }
 
