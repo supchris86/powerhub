@@ -99,11 +99,15 @@ class Link private constructor(private val ctx: Context) {
     private var attempt = 0
     private var gotServices = false
     private var startedAt = 0L
+    /** True from the start of an attempt until it has connected or given up. */
+    private var busy = false
+    private var how = ""
 
     fun connect() {
         val s = store.starter.value ?: return
         wanted = true
-        if (gatt != null || job?.isActive == true || !Ble.hasPermissions(ctx) || !Ble.isOn(ctx)) return
+        if (busy || gatt != null || job?.isActive == true || !Ble.hasPermissions(ctx) || !Ble.isOn(ctx)) return
+        busy = true
         job = scope.launch {
             // Find it first: connecting to a device the phone has just heard is far more reliable
             // (Android then knows its address type), and the advertisement keeps the battery fresh.
@@ -126,11 +130,11 @@ class Link private constructor(private val ctx: Context) {
             heard.await()
             listen.cancel()
             delay(300) // let the radio finish stopping the scan
-            if (!wanted) return@launch
+            if (!wanted) { busy = false; return@launch }
             val d = dev
             if (d == null) {
                 _problem.value = "Not heard nearby. Press its power button so the lights come on."
-                _state.value = State.LOST
+                settle(State.LOST)
                 retryLater()
                 return@launch
             }
@@ -145,18 +149,23 @@ class Link private constructor(private val ctx: Context) {
         gotServices = false
         startedAt = System.currentTimeMillis()
         _state.value = State.CONNECTING
-        // Same as the Nordic library the original app used: LE transport, 1M PHY. From the third try on,
-        // let Android wait for the next advertisement and connect then (autoConnect), which avoids
-        // the generic error 133 on many phones.
-        val auto = attempt >= 3
-        gatt = d.connectGatt(ctx, auto, callback, BluetoothDevice.TRANSPORT_LE, BluetoothDevice.PHY_LE_1M_MASK)
+        // Vary the approach from try to try, so one of them suits this phone:
+        //  1, 3: the device we just heard, LE transport, 1M PHY (what the original app's library does)
+        //  2, 4: the saved address looked up directly, plain LE connect
+        //  5+:   let Android connect at the next advertisement (autoConnect)
+        val auto = attempt >= 5
+        val direct = attempt % 2 == 0
+        val target = if (direct) Ble.adapter(ctx)?.getRemoteDevice(d.address) ?: d else d
+        how = when { auto -> "auto"; direct -> "direct"; else -> "scanned" }
+        gatt = if (direct) target.connectGatt(ctx, auto, callback, BluetoothDevice.TRANSPORT_LE)
+               else target.connectGatt(ctx, auto, callback, BluetoothDevice.TRANSPORT_LE, BluetoothDevice.PHY_LE_1M_MASK)
         if (auto) scope.launch {
             delay(20_000)
             if (wanted && !gotServices && gatt != null && _state.value == State.CONNECTING) {
                 gatt?.let { runCatching { it.disconnect() }; runCatching { it.close() } }
                 gatt = null
                 _problem.value = "Heard it nearby but it didn't accept a connection. Retrying…"
-                _state.value = State.LOST
+                settle(State.LOST)
                 retryLater()
             }
         }
@@ -169,8 +178,10 @@ class Link private constructor(private val ctx: Context) {
         gatt = null
         lastBytes = null
         _live.value = null
-        _state.value = State.IDLE
+        settle(State.IDLE)
     }
+
+    private fun settle(st: State) { busy = false; _state.value = st }
 
     private fun retryLater() {
         job?.cancel()
@@ -194,23 +205,24 @@ class Link private constructor(private val ctx: Context) {
                     if (!g.discoverServices()) _problem.value = "Couldn't ask it for its services."
                     return@launch
                 }
+                if (status != BluetoothGatt.GATT_SUCCESS) refresh(g)
                 runCatching { g.close() }
                 if (gatt === g) gatt = null
                 _live.value = null
                 lastBytes = null
-                if (!wanted) { _state.value = State.IDLE; return@launch }
+                if (!wanted) { settle(State.IDLE); return@launch }
                 val dev = g.device
                 val secs = (System.currentTimeMillis() - startedAt) / 1000
-                if (!gotServices && attempt < 5) {
+                if (!gotServices && attempt < 6) {
                     // Status 133 and friends are usually a busy radio; try again quickly, like the original app.
-                    _problem.value = "Connecting… (try ${attempt + 1}; last one failed with code $status after ${secs}s)"
+                    _problem.value = "Connecting… (try ${attempt + 1}; last one ($how) failed with code $status after ${secs}s)"
                     delay(if (status == 133) 1_000L else 400L * attempt)
                     if (wanted && gatt == null) open(dev)
                     return@launch
                 }
                 _problem.value = if (gotServices) "Connection dropped (code $status). Reconnecting…"
                     else "Heard it nearby but couldn't connect (code $status after ${secs}s, $attempt tries). Retrying…"
-                _state.value = State.LOST
+                settle(State.LOST)
                 retryLater()
             }
         }
@@ -223,7 +235,7 @@ class Link private constructor(private val ctx: Context) {
                 if (main == null) {
                     val ids = g.services.joinToString { it.uuid.toString().take(8) }
                     _problem.value = "Connected, but it doesn't have the PowerHub status service (found: ${ids.ifBlank { "none" }})."
-                    _state.value = State.LOST
+                    settle(State.LOST)
                     return@launch
                 }
                 steps.clear()
@@ -235,7 +247,7 @@ class Link private constructor(private val ctx: Context) {
                     val d = main.getDescriptor(Protocol.CCCD)
                     if (d == null) next(gg) else writeDescriptor(gg, d, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
                 }
-                _state.value = State.CONNECTED
+                settle(State.CONNECTED)
                 next(g)
             }
         }
@@ -293,6 +305,11 @@ class Link private constructor(private val ctx: Context) {
             _live.value = r
             store.record(r)
         }
+    }
+
+    /** Android's hidden cache refresh; clears a stale copy of the device's services. */
+    private fun refresh(g: BluetoothGatt) {
+        runCatching { g.javaClass.getMethod("refresh").invoke(g) }
     }
 
     @Suppress("DEPRECATION")
