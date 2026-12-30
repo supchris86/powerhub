@@ -4,5 +4,5 @@
         <item name="android:windowBackground">@color/ph_bg</item>
     </style>
     <color name="ph_bg">#FFFDF8F0</color>
-    <color name="ic_bg">#FF14213D</color>
+    <color name="ic_bg">#FFF1F3F5</color>
 </resources>
